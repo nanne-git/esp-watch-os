@@ -561,13 +561,15 @@ static void do_wake_ex(bool keep_shield)
     if (!keep_shield) shield_set(false);
     if (!s_awake || s_dimmed_aod) {
         cpu_busy();
+        bool was_off = s_panel_off;
         screen_power_up();
         s_awake = true;
         s_dimmed_aod = false;
         s_wake_time = esp_timer_get_time();
         lv_display_trigger_activity(NULL);
         ui_home_refresh();
-        lv_refr_now(NULL);
+        lv_refr_now(NULL);             /* the current screen goes into the panel RAM... */
+        if (was_off) display_panel_show();   /* ...and only then is the display switched on */
         apply_brightness();
     }
 }
@@ -1421,6 +1423,9 @@ void ui_start(void)
 
     s_tick_timer = lv_timer_create(tick_cb, TICK_MS_AWAKE, NULL);
     lv_display_add_event_cb(lv_display_get_default(), refr_request_cb, LV_EVENT_REFR_REQUEST, NULL);
+    /* first frame into the panel RAM, then display on + brightness: no white flash at boot */
+    lv_refr_now(NULL);
+    display_panel_show();
     apply_brightness();
     s_wake_time = esp_timer_get_time();
     ui_unlock();

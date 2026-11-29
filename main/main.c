@@ -76,7 +76,7 @@ void app_main(void)
         vTaskDelay(pdMS_TO_TICKS(2000));
         esp_restart();               /* never run the UI without a display (would crash-loop) */
     }
-    display_brightness_set(settings()->brightness);
+    /* the display stays dark until ui_start() has drawn the first frame (no white flash) */
 
     hw_init();
     timesvc_init();

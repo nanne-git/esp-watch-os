@@ -60,8 +60,8 @@ static const sh8601_lcd_init_cmd_t s_init_cmds[] = {
     {0x51, (uint8_t[]){0x00}, 1, 10},
     {0x2A, (uint8_t[]){0x00, 0x16, 0x01, 0xAF}, 4, 0},
     {0x2B, (uint8_t[]){0x00, 0x00, 0x01, 0xF5}, 4, 0},
-    {0x29, (uint8_t[]){0x00}, 0, 10},
-    {0x51, (uint8_t[]){0xFF}, 1, 0},
+    /* no DISPON / full brightness here: the panel RAM holds random pixels (often white) until
+     * the first frame is drawn - display_panel_show() turns it on after that (ui_start) */
 };
 
 esp_err_t display_brightness_set(int percent)
@@ -99,7 +99,6 @@ static bool panel_new(size_t max_transfer)
     esp_lcd_panel_reset(s_panel);
     esp_lcd_panel_init(s_panel);
     esp_lcd_panel_set_gap(s_panel, 0x16, 0);
-    esp_lcd_panel_disp_on_off(s_panel, true);
     return true;
 }
 
@@ -135,13 +134,18 @@ void display_panel_power(bool on)
     if (!s_io || on == s_panel_on) return;
     s_panel_on = on;
     if (on) {
-        panel_cmd(0x11);                        /* SLPOUT */
+        panel_cmd(0x11);                        /* SLPOUT - display stays OFF (dark) */
         vTaskDelay(pdMS_TO_TICKS(120));         /* datasheet: wait 120 ms before the next command */
-        panel_cmd(0x29);                        /* DISPON */
     } else {
         panel_cmd(0x28);                        /* DISPOFF */
         panel_cmd(0x10);                        /* SLPIN: panel driver + AMOLED supply idle */
     }
+}
+
+void display_panel_show(void)
+{
+    if (!s_io) return;
+    panel_cmd(0x29);                            /* DISPON: only once a real frame is in the panel RAM */
 }
 
 static void IRAM_ATTR touch_sleep_isr(void *arg)
@@ -228,7 +232,7 @@ lv_display_t *display_start(void)
     esp_sleep_enable_gpio_wakeup();       /* touch / buttons can wake the chip from light sleep */
     gpio_sleep_sel_dis(BSP_LCD_CS);       /* panel chip-select stays high in light sleep: a floating
                                            * CS could let noise reach the sleeping panel */
-    display_brightness_set(100);
+    display_brightness_set(0);            /* dark until the first frame (display_panel_show) */
     ESP_LOGI(TAG, "%s %d-line draw buffer(s) in %s, internal free %u", DRAW_DOUBLE ? "2 x" : "1 x", DRAW_LINES,
              DRAW_IN_PSRAM ? "PSRAM" : "internal RAM", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return disp;
