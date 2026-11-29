@@ -1,0 +1,8 @@
+{
+  "name": "Tic-Tac-Toe",
+  "icon": "close",
+  "color": "#0A84FF",
+  "version": "1.0",
+  "description": "Three in a row against the watch; wins, losses and draws are saved",
+  "memory_kb": 256
+}

@@ -1,0 +1,64 @@
+{
+  "apps": [
+    {
+      "id": "pairs",
+      "name": "Pairs",
+      "version": "1.0",
+      "description": "Memory game: turn over two tiles at a time and find the 8 matching pairs",
+      "files": [
+        "main.lua",
+        "manifest.json"
+      ]
+    },
+    {
+      "id": "tictactoe",
+      "name": "Tic-Tac-Toe",
+      "version": "1.0",
+      "description": "Three in a row against the watch; wins, losses and draws are saved",
+      "files": [
+        "main.lua",
+        "manifest.json"
+      ]
+    },
+    {
+      "id": "reflex",
+      "name": "Reflex",
+      "version": "1.0",
+      "description": "Reaction test: wait for green, then tap as fast as you can",
+      "files": [
+        "main.lua",
+        "manifest.json"
+      ]
+    },
+    {
+      "id": "pop",
+      "name": "Pop",
+      "version": "1.0",
+      "description": "Tap the lit circles before they fade - 30 second rounds, it gets faster",
+      "files": [
+        "main.lua",
+        "manifest.json"
+      ]
+    },
+    {
+      "id": "flip",
+      "name": "Flip",
+      "version": "1.0",
+      "description": "Tile puzzle: each tap flips a tile and its neighbours - make them all dark",
+      "files": [
+        "main.lua",
+        "manifest.json"
+      ]
+    },
+    {
+      "id": "snake",
+      "name": "Snake",
+      "version": "1.0",
+      "description": "Classic snake: turn left/right, eat, grow, don't crash",
+      "files": [
+        "main.lua",
+        "manifest.json"
+      ]
+    }
+  ]
+}

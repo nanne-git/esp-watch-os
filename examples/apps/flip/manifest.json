@@ -1,0 +1,8 @@
+{
+  "name": "Flip",
+  "icon": "refresh",
+  "color": "#FFD60A",
+  "version": "1.0",
+  "description": "Tile puzzle: each tap flips a tile and its neighbours - make them all dark",
+  "memory_kb": 128
+}

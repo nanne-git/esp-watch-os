@@ -38,6 +38,11 @@ Examples to copy from are in [`examples/apps/`](../examples/apps):
 - **todo**: lists, keyboard, choices, saving tables
 - **bitcoin**: HTTP and JSON
 - **snake**: a complete game - timers, moving boxes, saved best score
+- **pairs**: memory game - a grid of buttons, flipping tiles, best score
+- **tictactoe**: three in a row against the watch - a simple game AI, saved win/loss table
+- **reflex**: reaction test - `on_press`, random delays, `watch.millis()`
+- **pop**: tap the targets before they vanish - a 30 s round driven by one timer
+- **flip**: tile puzzle - every tap flips a tile and its neighbours
 
 To install them all, run `watchctl.py app push examples/apps/todo/` (and the same for the others), or use **Install app folder** in the web Apps tab.
 
@@ -116,6 +121,7 @@ Every constructor takes an optional **options table** as its last argument and r
 | `obj:pos(x, y)`, `obj:size(w, h)`, `obj:align(where, x, y)` | layout |
 | `obj:show([bool])`, `obj:hide()` | visibility |
 | `obj:on_click(fn)`, `obj:on_change(fn)` | events (any object can be clickable) |
+| `obj:on_press(fn)` | runs the moment a finger touches the object (`on_click` waits until it lifts): for games and reaction tests |
 | `obj:clear()` | delete the object's children |
 | `obj:delete()`, `obj:exists()` | remove; check if still there |
 

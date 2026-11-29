@@ -1,0 +1,8 @@
+{
+  "name": "Reflex",
+  "icon": "charge",
+  "color": "#30D158",
+  "version": "1.0",
+  "description": "Reaction test: wait for green, then tap as fast as you can",
+  "memory_kb": 128
+}

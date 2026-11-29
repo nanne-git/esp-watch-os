@@ -1,0 +1,8 @@
+{
+  "name": "Pop",
+  "icon": "eye",
+  "color": "#FF9F0A",
+  "version": "1.0",
+  "description": "Tap the lit circles before they fade - 30 second rounds, it gets faster",
+  "memory_kb": 128
+}

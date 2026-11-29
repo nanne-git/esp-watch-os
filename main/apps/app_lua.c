@@ -55,7 +55,8 @@ typedef struct {
     kind_t    kind;
     int       on_click;       /* Lua registry refs, LUA_NOREF if unset */
     int       on_change;
-    bool      click_cb, change_cb;
+    int       on_press;       /* finger down (on_click fires when it lifts) */
+    bool      click_cb, change_cb, press_cb;
 } lobj_t;
 
 typedef struct {
@@ -369,7 +370,8 @@ static void forget_obj(lobj_t *lo)
     lua_State *L = s_app.L;
     if (lo->on_click != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, lo->on_click);
     if (lo->on_change != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, lo->on_change);
-    lo->on_click = lo->on_change = LUA_NOREF;
+    if (lo->on_press != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, lo->on_press);
+    lo->on_click = lo->on_change = lo->on_press = LUA_NOREF;
     lua_rawgeti(L, LUA_REGISTRYINDEX, s_app.objs_ref);
     lua_pushlightuserdata(L, lo->obj);
     lua_pushnil(L);
@@ -391,6 +393,8 @@ static void obj_event_cb(lv_event_t *e)
     lua_State *L = s_app.L;
     if (code == LV_EVENT_CLICKED && lo->on_click != LUA_NOREF) {
         call_ref(lo->on_click, 0);
+    } else if (code == LV_EVENT_PRESSED && lo->on_press != LUA_NOREF) {
+        call_ref(lo->on_press, 0);
     } else if (code == LV_EVENT_VALUE_CHANGED && lo->on_change != LUA_NOREF) {
         if (lo->kind == K_SWITCH) {
             lua_pushboolean(L, lv_obj_has_state(lo->obj, LV_STATE_CHECKED));
@@ -411,7 +415,7 @@ static lobj_t *wrap(lua_State *L, lv_obj_t *obj, lv_obj_t *label, kind_t kind)
     lo->obj = obj;
     lo->label = label;
     lo->kind = kind;
-    lo->on_click = lo->on_change = LUA_NOREF;
+    lo->on_click = lo->on_change = lo->on_press = LUA_NOREF;
     luaL_setmetatable(L, OBJ_MT);
     /* keep it alive as long as the LVGL object exists */
     lua_rawgeti(L, LUA_REGISTRYINDEX, s_app.objs_ref);
@@ -441,6 +445,21 @@ static void set_click(lua_State *L, lobj_t *lo, int fn_idx)
         if (!lo->click_cb) {
             lv_obj_add_event_cb(lo->obj, obj_event_cb, LV_EVENT_CLICKED, lo);
             lo->click_cb = true;
+        }
+    }
+}
+
+static void set_press(lua_State *L, lobj_t *lo, int fn_idx)
+{
+    if (lo->on_press != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, lo->on_press);
+    lo->on_press = LUA_NOREF;
+    if (lua_isfunction(L, fn_idx)) {
+        lua_pushvalue(L, fn_idx);
+        lo->on_press = luaL_ref(L, LUA_REGISTRYINDEX);
+        lv_obj_add_flag(lo->obj, LV_OBJ_FLAG_CLICKABLE);
+        if (!lo->press_cb) {
+            lv_obj_add_event_cb(lo->obj, obj_event_cb, LV_EVENT_PRESSED, lo);
+            lo->press_cb = true;
         }
     }
 }
@@ -701,6 +720,16 @@ static int m_on_click(lua_State *L)
     return 1;
 }
 
+/* obj:on_press(fn): runs the moment a finger touches the object - for games and reaction
+ * tests (on_click only fires when the finger lifts, ~100 ms later) */
+static int m_on_press(lua_State *L)
+{
+    lobj_t *lo = check_obj(L, 1);
+    set_press(L, lo, 2);
+    lua_settop(L, 1);
+    return 1;
+}
+
 static int m_on_change(lua_State *L)
 {
     lobj_t *lo = check_obj(L, 1);
@@ -735,7 +764,7 @@ static int m_exists(lua_State *L)
 static const luaL_Reg OBJ_METHODS[] = {
     { "text", m_text }, { "value", m_value }, { "set", m_set }, { "color", m_color }, { "bg", m_bg },
     { "pos", m_pos }, { "size", m_size }, { "align", m_align }, { "show", m_show }, { "hide", m_hide },
-    { "on_click", m_on_click }, { "on_change", m_on_change }, { "clear", m_clear },
+    { "on_click", m_on_click }, { "on_press", m_on_press }, { "on_change", m_on_change }, { "clear", m_clear },
     { "delete", m_delete }, { "exists", m_exists }, { NULL, NULL },
 };
 

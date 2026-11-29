@@ -22,6 +22,7 @@ const app_def_t g_apps[] = {
     { "Find phone", LV_SYMBOL_CALL,      0x5E5CE6, app_findphone_open },
     { "Flashlight", LV_SYMBOL_CHARGE,    0xFFD60A, app_flashlight_open },
     { "Calculator", LV_SYMBOL_KEYBOARD,  0x8E8E93, app_calculator_open },
+    { "App Store",  LV_SYMBOL_DOWNLOAD,  0x0A84FF, app_store_open },
 };
 const int g_app_count = sizeof(g_apps) / sizeof(g_apps[0]);
 

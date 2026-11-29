@@ -33,6 +33,8 @@ void app_phone_music_open(void);
 void app_calculator_open(void);
 void app_notifications_open(void);
 void app_about_open(void);
+void app_store_open(void);              /* download / remove Lua apps (app_store.c) */
+void app_store_set_ref(const char *ref); /* catalogue branch ("" = main) */
 
 /* open a file with the right app (from the file manager) */
 void app_open_file(const char *abs_path);

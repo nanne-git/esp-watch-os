@@ -1,0 +1,8 @@
+{
+  "name": "Pairs",
+  "icon": "copy",
+  "color": "#BF5AF2",
+  "version": "1.0",
+  "description": "Memory game: turn over two tiles at a time and find the 8 matching pairs",
+  "memory_kb": 256
+}

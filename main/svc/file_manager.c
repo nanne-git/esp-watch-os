@@ -37,6 +37,7 @@
 #include "mbedtls/base64.h"
 #include "lua_apps.h"
 #include "devtools.h"
+#include "apps.h"
 #include "audio.h"
 #include "esp_memory_utils.h"
 #include "esp_heap_caps.h"
@@ -879,6 +880,11 @@ static bool device_command(const char *cmd, char *a1, char *a2, char *text, char
         size_t k = 0;
         for (size_t i = 0; i < n; i++) k += snprintf(line + k, sizeof(line) - k, "%02X ", b[i]);
         reply("%s", n ? line : "(no data)");
+        return true;
+    }
+    if (strcmp(cmd, "storeref") == 0) {                /* storeref [branch]: App Store catalogue branch */
+        app_store_set_ref(a1 ? a1 : "");
+        reply("App Store branch: %s", a1 ? a1 : "main");
         return true;
     }
     if (strcmp(cmd, "play") == 0 && line_rest) {       /* play <card path>: test the music player */
