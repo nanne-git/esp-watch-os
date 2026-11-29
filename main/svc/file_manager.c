@@ -230,6 +230,13 @@ static bool sd_mount_locked(void)
         .disk_status_check_enable = true,     /* a dead card gives "not ready", not garbage */
     };
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    /* One DMA bounce buffer for every SD read/write, allocated once while RAM is plentiful.
+     * Without it the driver mallocs internal DMA RAM per transfer: with Wi-Fi on there is
+     * sometimes none left, and the read fails as "I/O error" (seen on the watch). FATFS
+     * serialises access to the card, so one buffer is enough. 2 KB = 4 sectors per DMA. */
+    static void *s_dma_buf;
+    if (!s_dma_buf) s_dma_buf = heap_caps_malloc(2048, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    host.dma_aligned_buffer = s_dma_buf;
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
     slot.width = 1;
     slot.clk = PIN_SD_CLK;

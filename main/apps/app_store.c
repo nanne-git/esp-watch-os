@@ -61,18 +61,23 @@ typedef struct {
 static store_app_t   s_apps[MAX_APPS];
 static int           s_app_count;
 static bool          s_loaded, s_busy, s_page_open;
+static bool          s_auto_tried;          /* loaded once per visit; after that: "Refresh list" */
 static char          s_status[96] = "";
 static QueueHandle_t s_jobs;
 
 /* ------------------------------------------------------------------ settings */
 
-static void store_ref(char *out, size_t size)
+/* The catalogue branch, read from NVS in the UI task. The download worker runs on a PSRAM
+ * stack and must never touch flash (NVS / spi_flash disable the cache: that asserts). */
+static char s_ref[48] = "main";
+
+static void load_ref(void)
 {
-    strlcpy(out, "main", size);
+    strlcpy(s_ref, "main", sizeof(s_ref));
     nvs_handle_t h;
     if (nvs_open("store", NVS_READONLY, &h) == ESP_OK) {
-        size_t len = size;
-        if (nvs_get_str(h, "ref", out, &len) != ESP_OK) strlcpy(out, "main", size);
+        size_t len = sizeof(s_ref);
+        if (nvs_get_str(h, "ref", s_ref, &len) != ESP_OK) strlcpy(s_ref, "main", sizeof(s_ref));
         nvs_close(h);
     }
 }
@@ -80,11 +85,13 @@ static void store_ref(char *out, size_t size)
 void app_store_set_ref(const char *ref)
 {
     nvs_handle_t h;
-    if (nvs_open("store", NVS_READWRITE, &h) != ESP_OK) return;
-    if (ref && ref[0]) nvs_set_str(h, "ref", ref);
-    else nvs_erase_key(h, "ref");
-    nvs_commit(h);
-    nvs_close(h);
+    if (nvs_open("store", NVS_READWRITE, &h) == ESP_OK) {
+        if (ref && ref[0]) nvs_set_str(h, "ref", ref);
+        else nvs_erase_key(h, "ref");
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    load_ref();
     s_loaded = false;                       /* re-read the catalogue from the new branch */
 }
 
@@ -114,10 +121,9 @@ static bool valid_file(const char *s)
 /* GET one file of the repo (raw). Returns a malloc'd, NUL-terminated buffer or NULL. */
 static char *repo_get(const char *path, int *status, size_t *out_len)
 {
-    char ref[48], url[256];
-    store_ref(ref, sizeof(ref));
+    char url[256];
     snprintf(url, sizeof(url), "https://api.github.com/repos/%s/contents/%s?ref=%s",
-             settings()->ota_repo, path, ref);
+             settings()->ota_repo, path, s_ref);
     esp_http_client_config_t cfg = { .url = url, .crt_bundle_attach = esp_crt_bundle_attach,
                                      .timeout_ms = 15000, .buffer_size = 2048, .buffer_size_tx = 1024 };
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
@@ -381,7 +387,8 @@ static void refresh_click(lv_event_t *e)
 static void build(lv_obj_t *c, void *ctx)
 {
     s_page_open = true;
-    if (!s_loaded && !s_busy) {
+    if (!s_loaded && !s_busy && !s_auto_tried) {
+        s_auto_tried = true;
         if (wifi_ok()) submit(JOB_CATALOG, 0, "Loading the app list...");
         else strlcpy(s_status, "Turn on Wi-Fi to see the apps you can download", sizeof(s_status));
     }
@@ -413,9 +420,15 @@ static void build(lv_obj_t *c, void *ctx)
 static void on_close(void *ctx)
 {
     s_page_open = false;
+    s_auto_tried = false;
 }
 
 void app_store_open(void)
 {
+    static bool ref_loaded;
+    if (!ref_loaded) {
+        load_ref();
+        ref_loaded = true;
+    }
     ui_page_push("App Store", build, on_close, NULL);
 }
