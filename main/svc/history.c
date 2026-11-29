@@ -1,5 +1,6 @@
 #include "history.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -70,7 +71,11 @@ static void csv_append(const char *file, const char *header, const char *line)
     struct stat st;
     bool fresh = stat(path, &st) != 0;
     FILE *f = fopen(path, "a");
-    if (!f) return;
+    if (!f && errno == EIO && fm_check_card()) f = fopen(path, "a");   /* one retry after re-init */
+    if (!f) {
+        ESP_LOGW(TAG, "can't append %s (errno %d)", path, errno);
+        return;
+    }
     if (fresh) fprintf(f, "%s\n", header);
     fprintf(f, "%s\n", line);      /* one short line per write: a power cut loses at most this line */
     fclose(f);

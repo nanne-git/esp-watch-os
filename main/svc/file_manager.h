@@ -23,6 +23,7 @@ void file_manager_submit_ble(const uint8_t *data, size_t len);
 /* ---- helpers shared with the web server ---- */
 
 bool fm_is_mounted(void);
+bool fm_check_card(void);     /* after an I/O error: re-initialise a card that stopped answering */
 
 /* "/photos/a.jpg" (card root = "/") -> "/sdcard/photos/a.jpg". Rejects paths that leave the card. */
 bool fm_card_path(const char *card_path, char *abs_out, size_t out_size);

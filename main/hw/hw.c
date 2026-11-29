@@ -428,6 +428,7 @@ void hw_init(void)
     gpio_config_t out = { .pin_bit_mask = 1ULL << MOTOR_GPIO, .mode = GPIO_MODE_OUTPUT };
     gpio_config(&out);
     gpio_set_level(MOTOR_GPIO, 0);
+    gpio_sleep_sel_dis(MOTOR_GPIO);     /* keep driving it in light sleep (vibration mustn't cut out / float) */
     const esp_timer_create_args_t ta = { .callback = motor_step, .name = "motor" };
     esp_timer_create(&ta, &s_motor_timer);
 

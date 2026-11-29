@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "file_manager.h"
 #include "settings.h"
 
 static const char *TAG = "audio";
@@ -331,6 +332,9 @@ bool player_play(const char *path)
         if (s_pstate != PLAYER_IDLE) ESP_LOGW(TAG, "previous track did not stop in 1 s");
     }
     FILE *f = open_audio(path);
+    if (!f && errno == EIO && fm_check_card()) {
+        f = open_audio(path);                      /* card re-initialised: one retry */
+    }
     if (!f) {
         ESP_LOGW(TAG, "can't open %s (errno %d)", path, errno);
         s_play_err = errno == ENOENT ? "file not found" : "SD card read error";

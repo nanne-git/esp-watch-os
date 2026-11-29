@@ -226,6 +226,8 @@ lv_display_t *display_start(void)
         if (lvgl_port_add_touch(&touch_cfg)) s_tp = tp;
     }
     esp_sleep_enable_gpio_wakeup();       /* touch / buttons can wake the chip from light sleep */
+    gpio_sleep_sel_dis(BSP_LCD_CS);       /* panel chip-select stays high in light sleep: a floating
+                                           * CS could let noise reach the sleeping panel */
     display_brightness_set(100);
     ESP_LOGI(TAG, "%s %d-line draw buffer(s) in %s, internal free %u", DRAW_DOUBLE ? "2 x" : "1 x", DRAW_LINES,
              DRAW_IN_PSRAM ? "PSRAM" : "internal RAM", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));

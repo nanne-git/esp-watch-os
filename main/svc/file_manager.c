@@ -20,6 +20,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
 #include "driver/usb_serial_jtag.h"
 #include "esp_log.h"
@@ -64,6 +65,7 @@ typedef struct {
 static fm_send_fn_t  s_ble_send;
 static QueueHandle_t s_queue;
 static sdmmc_card_t *s_card;
+static SemaphoreHandle_t s_mount_lock;            /* mount / unmount / check / format */
 static bool          s_reply_to_usb;              /* where the current command's replies go */
 static char         *s_capture;                   /* web console: collect replies here */
 static size_t        s_capture_len, s_capture_max;
@@ -203,7 +205,19 @@ static bool make_dest_path(const char *src, const char *dst_dir_or_file, char *o
 
 /* ------------------------------------------------------------------ SD card */
 
-static bool sd_mount(void)
+/*
+ * Light sleep disconnects every GPIO while the chip sleeps (CONFIG_PM_SLP_DISABLE_GPIO, forced
+ * on by the ESP32-S3 GPIO reset workaround): the SD lines would float with no pull-ups between
+ * transactions and noise could knock the card out of step. Keep them connected in sleep.
+ */
+static void sd_pins_keep_in_sleep(void)
+{
+    gpio_sleep_sel_dis(PIN_SD_CLK);
+    gpio_sleep_sel_dis(PIN_SD_CMD);
+    gpio_sleep_sel_dis(PIN_SD_D0);
+}
+
+static bool sd_mount_locked(void)
 {
     if (s_card) {
         return true;
@@ -212,6 +226,7 @@ static bool sd_mount(void)
         .format_if_mount_failed = false,      /* never wipe the user's card */
         .max_files = 5,
         .allocation_unit_size = 16 * 1024,
+        .disk_status_check_enable = true,     /* a dead card gives "not ready", not garbage */
     };
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
     sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
@@ -222,24 +237,69 @@ static bool sd_mount(void)
     slot.flags |= SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
 
     esp_err_t err = esp_vfs_fat_sdmmc_mount(MOUNT_POINT, &host, &slot, &mount_cfg, &s_card);
+    if (err != ESP_OK && err != ESP_ERR_NO_MEM && err != ESP_FAIL) {
+        /* card answers badly at 20 MHz (contact / signal): try once at 10 MHz */
+        ESP_LOGW(TAG, "SD mount at 20 MHz failed (%s) - retrying at 10 MHz", esp_err_to_name(err));
+        s_card = NULL;
+        host.max_freq_khz = 10000;
+        err = esp_vfs_fat_sdmmc_mount(MOUNT_POINT, &host, &slot, &mount_cfg, &s_card);
+    }
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "SD card mount failed: %s (is a card inserted? FAT32/exFAT formatted?)",
                  esp_err_to_name(err));
         s_card = NULL;
         return false;
     }
+    sd_pins_keep_in_sleep();
     sdmmc_card_print_info(stdout, s_card);
     ESP_LOGI(TAG, "SD card mounted at %s", MOUNT_POINT);
     return true;
 }
 
-static void sd_unmount(void)
+static void sd_unmount_locked(void)
 {
     if (s_card) {
         esp_vfs_fat_sdcard_unmount(MOUNT_POINT, s_card);
         s_card = NULL;
         snprintf(s_cwd, sizeof(s_cwd), "%s", MOUNT_POINT);
     }
+}
+
+/* Does the card still answer? If not, re-initialise it in place (FATFS and files other
+ * tasks hold stay valid). Used after an I/O error and by the "mount" command. */
+static bool sd_check_locked(void)
+{
+    if (!s_card) {
+        return sd_mount_locked();
+    }
+    if (sdmmc_get_status(s_card) == ESP_OK) {
+        return true;
+    }
+    ESP_LOGW(TAG, "SD card not responding - re-initialising");
+    sdmmc_host_t host = s_card->host;           /* sdmmc_card_init() clears the card struct */
+    host.max_freq_khz = 10000;
+    esp_err_t err = sdmmc_card_init(&host, s_card);
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "SD card back (10 MHz)");
+        return true;
+    }
+    ESP_LOGE(TAG, "SD card re-init failed: %s (reseat the card)", esp_err_to_name(err));
+    return false;
+}
+
+static bool sd_mount(void)
+{
+    xSemaphoreTake(s_mount_lock, portMAX_DELAY);
+    bool ok = sd_check_locked();
+    xSemaphoreGive(s_mount_lock);
+    return ok;
+}
+
+static void sd_unmount(void)
+{
+    xSemaphoreTake(s_mount_lock, portMAX_DELAY);
+    sd_unmount_locked();
+    xSemaphoreGive(s_mount_lock);
 }
 
 static bool copy_file(const char *src, const char *dst, uint64_t *copied)
@@ -971,6 +1031,15 @@ bool fm_is_mounted(void)
     return s_card != NULL;
 }
 
+bool fm_check_card(void)
+{
+    if (!s_mount_lock) return false;
+    xSemaphoreTake(s_mount_lock, portMAX_DELAY);
+    bool ok = s_card && sd_check_locked();
+    xSemaphoreGive(s_mount_lock);
+    return ok;
+}
+
 bool fm_card_path(const char *card_path, char *abs_out, size_t out_size)
 {
     /* Only absolute card paths: never depends on the BLE "current folder". */
@@ -1101,17 +1170,21 @@ void fm_unmount(void) { sd_unmount(); }
 
 bool fm_format(void)
 {
-    if (!s_card) {
-        return false;
+    xSemaphoreTake(s_mount_lock, portMAX_DELAY);
+    bool ok = false;
+    if (s_card) {
+        snprintf(s_cwd, sizeof(s_cwd), "%s", MOUNT_POINT);
+        ok = esp_vfs_fat_sdcard_format(MOUNT_POINT, s_card) == ESP_OK;
     }
-    snprintf(s_cwd, sizeof(s_cwd), "%s", MOUNT_POINT);
-    return esp_vfs_fat_sdcard_format(MOUNT_POINT, s_card) == ESP_OK;
+    xSemaphoreGive(s_mount_lock);
+    return ok;
 }
 
 void file_manager_start(fm_send_fn_t ble_send)
 {
     s_ble_send = ble_send;
     s_cmd_lock = xSemaphoreCreateMutex();
+    s_mount_lock = xSemaphoreCreateMutex();
     s_queue = xQueueCreate(4, sizeof(command_t));
     sd_mount();
 
