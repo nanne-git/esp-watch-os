@@ -5,7 +5,10 @@
  *   SD card, CSV files you can open in Excel / Numbers / the web dashboard:
  *     /sdcard/History/daily.csv              date,steps
  *     /sdcard/History/steps-YYYY-MM.csv      time,steps_this_hour,steps_today      (hourly)
- *     /sdcard/History/battery-YYYY-MM.csv    time,percent,millivolts,charging,temp_c  (every 10 min)
+ *     /sdcard/History/power-YYYY-MM.csv      time,percent,millivolts,usb,charging,temp_c,
+ *                                            screen_on,screen_on_s,wifi,ble
+ *                                            (every minute on battery, every 10 min on USB;
+ *                                             screen_on_s = seconds the screen was on since the last row)
  */
 #pragma once
 

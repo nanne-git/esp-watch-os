@@ -54,6 +54,7 @@ void ui_toast(const char *msg);
 void ui_wake(void);
 void ui_sleep(void);
 bool ui_is_awake(void);
+uint32_t ui_screen_on_seconds(void);           /* total screen-on time since boot */
 void ui_keep_awake(bool on);                   /* e.g. video / flashlight / stopwatch view */
 
 /* ---- pages (LVGL context) ---- */

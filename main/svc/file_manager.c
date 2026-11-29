@@ -625,8 +625,9 @@ static void cmd_status(void)
     wifi_svc_status(&w);
     reply("battery %d%% %dmV usb=%d chg=%d temp=%.1fC", p.percent, p.voltage_mv, p.usb, p.charging, p.temp_c);
     reply("wifi state=%d ssid=%s ip=%s rssi=%d ap=%d", w.state, w.ssid, w.ip, w.rssi, w.ap_on);
-    reply("heap internal=%u psram=%u min_internal=%u steps=%lu awake=%d",
+    reply("heap internal=%u largest=%u psram=%u min_internal=%u steps=%lu awake=%d",
           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+          (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
           (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
           (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
           (unsigned long)imu_steps_today(), ui_is_awake());
@@ -823,7 +824,10 @@ static bool device_command(const char *cmd, char *a1, char *a2, char *text, char
     if (strcmp(cmd, "play") == 0 && line_rest) {       /* play <card path>: test the music player */
         char abs[FM_MAX_PATH];
         const char *p = line_rest;
-        if (fm_card_path(p, abs, sizeof(abs))) reply(player_play(abs) ? "playing" : "play failed");
+        if (fm_card_path(p, abs, sizeof(abs))) {
+            if (player_play(abs)) reply("playing");
+            else reply("play failed: %s", player_last_error());
+        }
         else reply("bad path");
         return true;
     }

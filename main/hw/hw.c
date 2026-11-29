@@ -1,5 +1,6 @@
 #include "hw.h"
 
+#include <stdint.h>
 #include <string.h>
 
 #include "bsp/esp-bsp.h"
@@ -184,7 +185,15 @@ void imu_set_raise_cb(imu_wake_cb_t cb) { s_raise_cb = cb; }
  * 25 Hz sampling. Steps: peak detection on the low-pass-filtered acceleration
  * magnitude with a dynamic threshold and a 250 ms minimum gap.
  * Raise to wake: watch goes from "arm down / side" to "face up" (z dominant) quickly.
+ *
+ * Battery: after 10 s without movement (on a table, asleep at night) it samples at 10 Hz
+ * instead; the first movement switches straight back to 25 Hz, and the raise detector's
+ * history is filled with the resting pose so a raise straight from rest is still seen.
  */
+#define IMU_FAST_MS   40
+#define IMU_SLOW_MS   100
+#define IMU_STILL_N   250        /* samples at 25 Hz = 10 s */
+
 static void imu_task(void *arg)
 {
     float lp = 1000, prev = 1000, avg = 1000;
@@ -193,9 +202,12 @@ static void imu_task(void *arg)
     float zhist[25] = { 0 };
     int zi = 0;
     int64_t last_raise = 0;
+    bool slow = false;
+    int still = 0;
+    float zn_prev = 0, mag_prev = 1000;
 
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(40));
+        vTaskDelay(pdMS_TO_TICKS(slow ? IMU_SLOW_MS : IMU_FAST_MS));
         float x, y, z;
         xSemaphoreTake(s_i2c_lock, portMAX_DELAY);
         uint8_t raw[6];
@@ -220,6 +232,25 @@ static void imu_task(void *arg)
         }
 
         float mag = sqrtf(x * x + y * y + z * z);
+        float zn = z / (mag > 1 ? mag : 1);
+
+        /* still or moving? */
+        bool moving = fabsf(mag - mag_prev) > 60 || fabsf(zn - zn_prev) > 0.08f;
+        if (moving) {
+            still = 0;
+            if (slow) {
+                slow = false;
+                for (int k = 0; k < 25; k++) zhist[k] = zn_prev;   /* history = the resting pose */
+            }
+        } else if (!slow && ++still >= IMU_STILL_N) {
+            slow = true;
+        }
+        mag_prev = mag;
+        zn_prev = zn;
+        if (slow) {
+            continue;          /* nothing moves: no steps, no raise - just watch for motion */
+        }
+
         lp = lp * 0.75f + mag * 0.25f;
         avg = avg * 0.98f + lp * 0.02f;
         int64_t t = esp_timer_get_time();
@@ -236,7 +267,6 @@ static void imu_task(void *arg)
         prev = lp;
 
         /* raise detection */
-        float zn = z / (mag > 1 ? mag : 1);
         zhist[zi] = zn;
         zi = (zi + 1) % 25;
         float oldest = zhist[zi];                 /* ~1 s ago */
@@ -290,36 +320,84 @@ void haptic_stop(void)
 
 /* ======================================================================== buttons */
 
-static button_cb_t s_btn_cb;
+static button_cb_t     s_btn_cb;
+static touch_wake_cb_t s_touch_wake_cb;
+static TaskHandle_t    s_btn_task;
 void buttons_set_cb(button_cb_t cb) { s_btn_cb = cb; }
+void buttons_set_touch_wake_cb(touch_wake_cb_t cb) { s_touch_wake_cb = cb; }
 
+#define NOTIFY_BUTTON BIT0
+#define NOTIFY_TOUCH  BIT1
+
+static const struct { gpio_num_t gpio; int active; button_id_t id; } s_btns[] = {
+    { BOOT_GPIO, 0, BTN_BOOT },   /* pulled up, pressed = 0 */
+    { PWR_GPIO, 1, BTN_PWR },     /* inverted: pressed = 1 */
+};
+
+void IRAM_ATTR hw_touch_wake_from_isr(void)
+{
+    BaseType_t woken = pdFALSE;
+    if (s_btn_task) xTaskNotifyFromISR(s_btn_task, NOTIFY_TOUCH, eSetBits, &woken);
+    if (woken) portYIELD_FROM_ISR();
+}
+
+/* "pressed" level interrupt: also a light-sleep wake-up source. It disables itself (a
+ * level interrupt would fire non-stop while the button is held); the task re-arms it once
+ * every button is released. */
+static void IRAM_ATTR button_isr(void *arg)
+{
+    gpio_intr_disable((gpio_num_t)(intptr_t)arg);
+    BaseType_t woken = pdFALSE;
+    xTaskNotifyFromISR(s_btn_task, NOTIFY_BUTTON, eSetBits, &woken);
+    if (woken) portYIELD_FROM_ISR();
+}
+
+static void buttons_arm(void)
+{
+    for (int i = 0; i < 2; i++) {
+        gpio_intr_enable(s_btns[i].gpio);
+    }
+}
+
+/*
+ * Interrupt driven: the task sleeps until a button goes down (no 50x-per-second polling
+ * all day), then samples every 20 ms for debounce / long press until both are released.
+ */
 static void button_task(void *arg)
 {
-    const struct { gpio_num_t gpio; int active; button_id_t id; } btns[] = {
-        { BOOT_GPIO, 0, BTN_BOOT },   /* pulled up, pressed = 0 */
-        { PWR_GPIO, 1, BTN_PWR },     /* inverted: pressed = 1 */
-    };
     int64_t down_at[2] = { 0 };
     bool long_sent[2] = { false };
     /* ignore a PWR button that is still held from powering on */
     vTaskDelay(pdMS_TO_TICKS(1500));
+    buttons_arm();
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(20));
+        uint32_t bits = 0;
+        bool any_down = down_at[0] || down_at[1];
+        /* idle: wait for an interrupt; a button is down: sample every 20 ms */
+        xTaskNotifyWait(0, UINT32_MAX, &bits, any_down ? pdMS_TO_TICKS(20) : portMAX_DELAY);
+        if ((bits & NOTIFY_TOUCH) && s_touch_wake_cb) {
+            s_touch_wake_cb();
+        }
         int64_t t = esp_timer_get_time();
+        bool still_down = false;
         for (int i = 0; i < 2; i++) {
-            bool pressed = gpio_get_level(btns[i].gpio) == btns[i].active;
+            bool pressed = gpio_get_level(s_btns[i].gpio) == s_btns[i].active;
+            still_down |= pressed;
             if (pressed && !down_at[i]) {
                 down_at[i] = t;
                 long_sent[i] = false;
             } else if (pressed && !long_sent[i] && t - down_at[i] > 800000) {
                 long_sent[i] = true;
-                if (s_btn_cb) s_btn_cb(btns[i].id, BTN_LONG);
+                if (s_btn_cb) s_btn_cb(s_btns[i].id, BTN_LONG);
             } else if (!pressed && down_at[i]) {
                 if (!long_sent[i] && t - down_at[i] > 30000 && s_btn_cb) {
-                    s_btn_cb(btns[i].id, BTN_SHORT);
+                    s_btn_cb(s_btns[i].id, BTN_SHORT);
                 }
                 down_at[i] = 0;
             }
+        }
+        if (!still_down && !down_at[0] && !down_at[1]) {
+            buttons_arm();          /* everything released: listen for the next press */
         }
     }
 }
@@ -357,5 +435,14 @@ void hw_init(void)
                          .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_DISABLE };
     gpio_config(&in);
     gpio_set_pull_mode(BOOT_GPIO, GPIO_PULLUP_ONLY);
-    xTaskCreate(button_task, "buttons", 3072, NULL, 5, NULL);
+    xTaskCreate(button_task, "buttons", 3072, NULL, 5, &s_btn_task);
+    esp_err_t e = gpio_install_isr_service(0);      /* usually already done by the touch driver */
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) ESP_LOGE(TAG, "GPIO ISR service: %s", esp_err_to_name(e));
+    for (int i = 0; i < 2; i++) {
+        gpio_num_t g = s_btns[i].gpio;
+        gpio_intr_disable(g);               /* armed by the task after the power-on delay */
+        /* level "pressed" interrupt + light-sleep wake-up on the same level */
+        gpio_wakeup_enable(g, s_btns[i].active ? GPIO_INTR_HIGH_LEVEL : GPIO_INTR_LOW_LEVEL);
+        gpio_isr_handler_add(g, button_isr, (void *)(intptr_t)g);
+    }
 }

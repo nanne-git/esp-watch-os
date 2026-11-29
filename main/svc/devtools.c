@@ -212,6 +212,7 @@ static bool s_perf_on;
 
 void dev_perf_overlay(bool on)
 {
+#if LV_USE_PERF_MONITOR
     s_perf_on = on;
     if (ui_lock()) {
         if (on) {
@@ -221,6 +222,12 @@ void dev_perf_overlay(bool on)
         }
         ui_unlock();
     }
+#else
+    /* not built in: with it, LVGL's refresh timer runs 60x per second even with the screen
+     * off (battery). Enable CONFIG_LV_USE_PERF_MONITOR for a debugging build. */
+    s_perf_on = false;
+    if (on) ui_toast("FPS overlay is off in this build (saves battery)");
+#endif
 }
 
 bool dev_perf_overlay_on(void) { return s_perf_on; }

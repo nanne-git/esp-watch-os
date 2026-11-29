@@ -61,6 +61,55 @@ static volatile bool s_tx_partial;      /* last line was cut off mid-way: termin
 
 static void advertise(void);
 
+/* ------------------------------------------------------------------ link speed
+ * Phones connect with a fast interval (7.5-50 ms): the radio then wakes up to 130x per
+ * second all day. Gadgetbridge notifications, music and call buttons are fine with
+ * ~0.5 s, so a few seconds after connecting the watch asks for a slow link, and only
+ * switches to a fast one while the USB-less file manager moves data over Bluetooth. */
+#define SLOW_ITVL_MIN   240     /* x1.25 ms = 300 ms */
+#define SLOW_ITVL_MAX   400     /* 500 ms */
+#define SLOW_LATENCY    2       /* may skip 2 events when idle (phone->watch delay <= 1.5 s) */
+#define SLOW_TIMEOUT    600     /* x10 ms = 6 s supervision timeout */
+#define FAST_ITVL_MIN   12      /* 15 ms */
+#define FAST_ITVL_MAX   24      /* 30 ms */
+#define FAST_TIMEOUT    400     /* 4 s */
+#define SLOW_AFTER_US   (8 * 1000 * 1000)    /* after connecting / after the last transfer */
+
+static esp_timer_handle_t s_slow_timer;
+static volatile bool      s_fast;
+
+static void link_request(bool fast)
+{
+    uint16_t c = s_conn;
+    if (c == BLE_HS_CONN_HANDLE_NONE) return;
+    struct ble_gap_upd_params p = {
+        .itvl_min = fast ? FAST_ITVL_MIN : SLOW_ITVL_MIN,
+        .itvl_max = fast ? FAST_ITVL_MAX : SLOW_ITVL_MAX,
+        .latency = fast ? 0 : SLOW_LATENCY,
+        .supervision_timeout = fast ? FAST_TIMEOUT : SLOW_TIMEOUT,
+    };
+    int rc = ble_gap_update_params(c, &p);
+    if (rc == 0) {
+        s_fast = fast;
+    } else {
+        ESP_LOGW(TAG, "link %s request failed (%d)", fast ? "fast" : "slow", rc);
+    }
+}
+
+static void slow_timer_cb(void *arg)
+{
+    link_request(false);
+}
+
+/* data is moving (file manager over BLE): fast link now, slow again 8 s after the last call */
+static void link_boost(void)
+{
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE) return;
+    if (!s_fast) link_request(true);
+    esp_timer_stop(s_slow_timer);
+    esp_timer_start_once(s_slow_timer, SLOW_AFTER_US);
+}
+
 /* ------------------------------------------------------------------ send */
 
 /* Gadgetbridge splits incoming data at "\n" and throws away the character in front of it,
@@ -228,6 +277,7 @@ static void dispatch_line(char *line)
             return;                                /* binary junk is not a shell command */
         }
     }
+    link_boost();                                  /* file manager session: fast link */
     file_manager_submit_ble((const uint8_t *)line, strlen(line));
 }
 
@@ -294,7 +344,11 @@ static int gap_event(struct ble_gap_event *e, void *arg)
             s_line_len = 0;
             s_line_overflow = false;
             s_tx_partial = false;
+            s_fast = true;                /* phones start with a fast interval */
             ESP_LOGI(TAG, "connected");
+            /* let the first exchange (version, battery, time sync) run fast, then slow down */
+            esp_timer_stop(s_slow_timer);
+            esp_timer_start_once(s_slow_timer, SLOW_AFTER_US);
             ui_on_data_changed();
         } else {
             advertise();
@@ -304,9 +358,18 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         ESP_LOGI(TAG, "disconnected (0x%x)", e->disconnect.reason);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
         s_subscribed = false;
+        esp_timer_stop(s_slow_timer);
         ui_on_data_changed();
         advertise();
         break;
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+        struct ble_gap_conn_desc d;
+        if (ble_gap_conn_find(e->conn_update.conn_handle, &d) == 0) {
+            ESP_LOGI(TAG, "link: interval %.1f ms, latency %d, timeout %d ms (status %d)",
+                     d.conn_itvl * 1.25f, d.conn_latency, d.supervision_timeout * 10, e->conn_update.status);
+        }
+        break;
+    }
     case BLE_GAP_EVENT_ADV_COMPLETE:
         s_advertising = false;
         advertise();
@@ -449,6 +512,8 @@ void ble_svc_start(void)
 
     const esp_timer_create_args_t ta = { .callback = resume_adv, .name = "adv_resume" };
     esp_timer_create(&ta, &s_resume_timer);
+    const esp_timer_create_args_t ts = { .callback = slow_timer_cb, .name = "ble_slow" };
+    esp_timer_create(&ts, &s_slow_timer);
 
     if (nimble_port_init() != ESP_OK) {
         ESP_LOGE(TAG, "NimBLE init failed");

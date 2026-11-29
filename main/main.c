@@ -55,9 +55,14 @@ void app_main(void)
     devtools_init();       /* log capture + boot counter (needs NVS) */
     settings_init();
 
-    /* dynamic frequency scaling: 80 MHz when idle, up to 160 MHz while someone holds a lock
-     * (the UI holds one while the screen is on; Wi-Fi/SPI drivers take their own) */
-    esp_pm_config_t pm = { .max_freq_mhz = 240, .min_freq_mhz = 80, .light_sleep_enable = false };   /* 240 only while drawing (ui.c) */
+    /* power management: 240 MHz only while drawing (the UI holds a CPU_FREQ_MAX lock, ui.c),
+     * 80 MHz while drivers are busy (SPI/I2C/I2S/Wi-Fi take their own locks), and automatic
+     * light sleep whenever every task is idle - the CPU, PSRAM and most clocks pause until the
+     * next timer / interrupt / radio event (~1-3 mA instead of ~25 mA at 80 MHz).
+     * Wi-Fi stays connected (modem sleep between beacons) and BLE stays connected
+     * (CONFIG_BT_CTRL_MODEM_SLEEP in sdkconfig.defaults). While the USB cable is plugged into
+     * a computer, light sleep is skipped so the serial console / watchctl keep working. */
+    esp_pm_config_t pm = { .max_freq_mhz = 240, .min_freq_mhz = 80, .light_sleep_enable = true };
     if (esp_pm_configure(&pm) != ESP_OK) {
         ESP_LOGW(TAG, "power management not available");
     }

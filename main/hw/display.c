@@ -20,7 +20,13 @@
 #include "esp_lcd_touch.h"
 #include "esp_log.h"
 #include "esp_lvgl_port.h"
+#include "esp_sleep.h"
+#include "esp_timer.h"
+#include "driver/gpio.h"
 #include "driver/spi_master.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "hw.h"
 
 static const char *TAG = "display";
 
@@ -108,6 +114,61 @@ static void rounder_cb(lv_event_t *e)
 }
 
 static void frame_cb(lv_event_t *e) { g_frames++; }
+
+/* LVGL reads the time from the system timer instead of being told "10 ms passed" by a
+ * periodic timer: the port's 10 ms tick timer woke the CPU 100x per second, all day,
+ * which kept light sleep from ever lasting long. */
+static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+/* ------------------------------------------------------------------ screen power */
+
+static esp_lcd_touch_handle_t s_tp;
+static bool s_panel_on = true;
+
+static void panel_cmd(uint8_t cmd)
+{
+    esp_lcd_panel_io_tx_param(s_io, (0x02 << 24) | (cmd << 8), NULL, 0);
+}
+
+void display_panel_power(bool on)
+{
+    if (!s_io || on == s_panel_on) return;
+    s_panel_on = on;
+    if (on) {
+        panel_cmd(0x11);                        /* SLPOUT */
+        vTaskDelay(pdMS_TO_TICKS(120));         /* datasheet: wait 120 ms before the next command */
+        panel_cmd(0x29);                        /* DISPON */
+    } else {
+        panel_cmd(0x28);                        /* DISPOFF */
+        panel_cmd(0x10);                        /* SLPIN: panel driver + AMOLED supply idle */
+    }
+}
+
+static void IRAM_ATTR touch_sleep_isr(void *arg)
+{
+    gpio_intr_disable(BSP_LCD_TOUCH_INT);       /* level interrupt: once is enough */
+    hw_touch_wake_from_isr();
+}
+
+void display_touch_sleep_mode(bool asleep)
+{
+    static bool s_asleep;
+    if (!s_tp || asleep == s_asleep) return;
+    s_asleep = asleep;
+    gpio_num_t pin = BSP_LCD_TOUCH_INT;
+    gpio_intr_disable(pin);
+    gpio_isr_handler_remove(pin);
+    if (asleep) {
+        gpio_isr_handler_add(pin, touch_sleep_isr, NULL);
+        gpio_wakeup_enable(pin, GPIO_INTR_LOW_LEVEL);    /* also sets a low-level interrupt */
+    } else {
+        gpio_wakeup_disable(pin);
+        gpio_set_intr_type(pin, GPIO_INTR_NEGEDGE);      /* as the touch driver set it up */
+        gpio_isr_handler_add(pin, (gpio_isr_t)s_tp->config.interrupt_callback, s_tp);
+    }
+    gpio_intr_enable(pin);
+}
+
 static void inval_cb(lv_event_t *e) { g_flush_px += lv_area_get_size((const lv_area_t *)lv_event_get_param(e)); }
 
 lv_display_t *display_start(void)
@@ -120,6 +181,22 @@ lv_display_t *display_start(void)
         .timer_period_ms = 10,
     };
     if (lvgl_port_init(&port_cfg) != ESP_OK) return NULL;
+    /* time from esp_timer; then stop the port's periodic 10 ms tick timer for good
+     * (lvgl_port_stop() also disables LVGL's timers - turn those straight back on) */
+    /* (the LVGL task creates + starts that timer just after lvgl_port_init() returns:
+     * retry until it has really been stopped) */
+    lvgl_port_lock(0);
+    lv_tick_set_cb(tick_ms);
+    lvgl_port_unlock();
+    bool tick_stopped = false;
+    for (int i = 0; i < 100 && !tick_stopped; i++) {
+        lvgl_port_lock(0);
+        tick_stopped = lvgl_port_stop() == ESP_OK;
+        lv_timer_enable(true);
+        lvgl_port_unlock();
+        if (!tick_stopped) vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!tick_stopped) ESP_LOGW(TAG, "LVGL tick timer still running");
     if (!panel_new(BSP_LCD_H_RES * DRAW_LINES * 2)) return NULL;
 
     const lvgl_port_display_cfg_t disp_cfg = {
@@ -146,8 +223,9 @@ lv_display_t *display_start(void)
     esp_lcd_touch_handle_t tp = NULL;
     if (bsp_touch_new(NULL, &tp) == ESP_OK && tp) {
         const lvgl_port_touch_cfg_t touch_cfg = { .disp = disp, .handle = tp };
-        lvgl_port_add_touch(&touch_cfg);
+        if (lvgl_port_add_touch(&touch_cfg)) s_tp = tp;
     }
+    esp_sleep_enable_gpio_wakeup();       /* touch / buttons can wake the chip from light sleep */
     display_brightness_set(100);
     ESP_LOGI(TAG, "%s %d-line draw buffer(s) in %s, internal free %u", DRAW_DOUBLE ? "2 x" : "1 x", DRAW_LINES,
              DRAW_IN_PSRAM ? "PSRAM" : "internal RAM", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));

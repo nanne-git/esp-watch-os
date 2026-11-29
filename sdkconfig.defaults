@@ -29,6 +29,18 @@ CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_BT_BLUEDROID_ENABLED=n
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 
+# ---- battery: let the chip light-sleep while BLE is on ----
+# Without modem sleep the BLE controller holds a "no light sleep" lock forever, so the
+# chip would stay awake at 80 MHz all day. BLE times its sleep with the main crystal
+# (works on any board; it stays powered during light sleep: ~+0.5 mA, still far below
+# staying awake). If the board has a 32 kHz crystal on the ESP32-S3, EXT_32K_XTAL saves a bit more.
+CONFIG_BT_CTRL_MODEM_SLEEP=y
+CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
+CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
+CONFIG_BT_CTRL_MAIN_XTAL_PU_DURING_LIGHT_SLEEP=y
+# keep the USB serial console / watchctl usable: no light sleep while plugged into a computer
+CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION=y
+
 # ---- Wi-Fi / network throughput (see watch_ble_test notes) ----
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65534
 CONFIG_LWIP_TCP_WND_DEFAULT=65534
@@ -96,9 +108,10 @@ CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
 CONFIG_FREERTOS_USE_TRACE_FACILITY=y
 CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
 CONFIG_FREERTOS_VTASKLIST_INCLUDE_COREID=y
-# on-screen FPS / CPU overlay (hidden until enabled in Settings > Developer)
+# on-screen FPS / CPU overlay: OFF - while compiled in, LVGL's refresh timer never pauses
+# and wakes the chip 60x per second all day (screen off too). Turn on only for debugging.
 CONFIG_LV_USE_SYSMON=y
-CONFIG_LV_USE_PERF_MONITOR=y
+CONFIG_LV_USE_PERF_MONITOR=n
 
 # Internal RAM budget (the display needs ~20 KB of internal DMA RAM):
 # keep Wi-Fi code in flash instead of IRAM (~25 KB more heap) and fewer fixed RX buffers.

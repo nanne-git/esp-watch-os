@@ -89,7 +89,7 @@ static void play_index(int i)
     s_track_start_us = esp_timer_get_time();
     if (!player_play(s_tracks[i])) {
         char msg[96];
-        snprintf(msg, sizeof(msg), "Can't play %s", strrchr(s_tracks[i], '/') + 1);
+        snprintf(msg, sizeof(msg), "Can't play %s: %s", strrchr(s_tracks[i], '/') + 1, player_last_error());
         ui_toast(msg);
     }
     ui_on_data_changed();
@@ -121,7 +121,7 @@ static void music_task(void *arg)
         if (s_quick_fails >= 3 || s_quick_fails >= s_track_n) {
             s_quick_fails = 0;
             ui_unlock();
-            ui_toast("Can't play this file");
+            ui_toast("Can't play this file (format not supported or damaged)");
             ui_on_data_changed();
             continue;
         }
@@ -283,7 +283,9 @@ static void open_file_done(void *ctx)
         }
     }
     if (!player_play(abs_path)) {          /* outside the library (e.g. a recording) */
-        ui_toast("Can't play this file");
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Can't play this file: %s", player_last_error());
+        ui_toast(msg);
         return;
     }
     open_now_playing();

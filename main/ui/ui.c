@@ -464,6 +464,16 @@ static void apply_brightness(void)
 
 bool ui_is_awake(void) { return s_awake; }
 
+/* total time the screen has been on since boot (battery log: drain per screen-on minute) */
+static int64_t s_screen_on_us;
+
+uint32_t ui_screen_on_seconds(void)
+{
+    int64_t t = s_screen_on_us;
+    if (s_awake) t += esp_timer_get_time() - s_wake_time;
+    return (uint32_t)(t / 1000000);
+}
+
 /* While the screen is off, a full-screen "shield" on the system layer swallows every touch:
  * the first touch only wakes the watch and can't press whatever is under it (e.g. a "Power
  * off" confirm left open, or a swipe opening apps in a pocket). */
@@ -489,17 +499,89 @@ static void shield_set(bool on)
     }
 }
 
-static void do_wake(void)
+/* ---- screen-off power state ----
+ * Screen on:  the chip may not light-sleep (s_awake_lock): the touch interrupt is a falling
+ *             edge, which can't wake it, and drawing / animations need it awake anyway.
+ * Screen off: the panel is switched off and put to sleep, nothing is drawn, the chip
+ *             light-sleeps between events and a touch / button / raise wakes it.
+ * Always-on:  the panel stays on (dim) and redraws once a minute; the chip light-sleeps. */
+static esp_pm_lock_handle_t s_awake_lock;
+static lv_timer_t *s_tick_timer;
+static bool        s_panel_off;
+#define TICK_MS_AWAKE  250
+#define TICK_MS_ASLEEP 2000
+static uint32_t    s_tick_ms = TICK_MS_AWAKE;
+
+static void tick_period(uint32_t ms)
 {
-    shield_set(false);
+    s_tick_ms = ms;
+    lv_timer_set_period(s_tick_timer, ms);
+}
+
+/* while the panel is off, nothing may start a redraw (a minimized app or a toast would
+ * otherwise draw whole frames into a sleeping panel); everything is redrawn on wake */
+static void refr_request_cb(lv_event_t *e)
+{
+    if (s_panel_off) lv_timer_pause(lv_display_get_refr_timer(lv_event_get_target(e)));
+}
+
+static void screen_power_down(bool aod)
+{
+    display_touch_sleep_mode(true);
+    tick_period(TICK_MS_ASLEEP);
+    if (!aod) {
+        display_brightness_set(0);
+        s_panel_off = true;
+        lv_timer_pause(lv_display_get_refr_timer(lv_display_get_default()));
+        lv_timer_pause(lv_anim_get_timer());
+        display_panel_power(false);
+    }
+    if (s_awake_lock) esp_pm_lock_release(s_awake_lock);
+}
+
+static void screen_power_up(void)
+{
+    if (s_awake_lock) esp_pm_lock_acquire(s_awake_lock);
+    tick_period(TICK_MS_AWAKE);
+    display_touch_sleep_mode(false);
+    if (s_panel_off) {
+        s_panel_off = false;
+        display_panel_power(true);
+        lv_timer_resume(lv_anim_get_timer());
+        lv_timer_resume(lv_display_get_refr_timer(lv_display_get_default()));
+        /* draw the current state before the light comes on (no stale frame flash) */
+        lv_obj_invalidate(lv_screen_active());
+        lv_obj_invalidate(lv_layer_top());
+        lv_obj_invalidate(lv_layer_sys());
+    }
+}
+
+static void do_wake_ex(bool keep_shield)
+{
+    if (!keep_shield) shield_set(false);
     if (!s_awake || s_dimmed_aod) {
         cpu_busy();
+        screen_power_up();
         s_awake = true;
         s_dimmed_aod = false;
         s_wake_time = esp_timer_get_time();
         lv_display_trigger_activity(NULL);
         ui_home_refresh();
+        lv_refr_now(NULL);
         apply_brightness();
+    }
+}
+
+static void do_wake(void) { do_wake_ex(false); }
+
+/* touch while asleep (button task): wake, but keep the shield so the finger that woke the
+ * watch can't also press whatever is under it; the shield goes on its PRESSED event or
+ * ~1 s later (tick_cb) */
+static void on_touch_wake(void)
+{
+    if (ui_lock()) {
+        do_wake_ex(true);
+        ui_unlock();
     }
 }
 
@@ -518,6 +600,7 @@ static void do_sleep(void)
     if (s_call_ov || s_alarm_ov) {
         return;
     }
+    s_screen_on_us += esp_timer_get_time() - s_wake_time;
     s_awake = false;
     if (!ui_minimize_quiet()) go_home(false);   /* apps keep running, like a phone */
     /* close leftover confirm dialogs (marked USER_4 by ui_confirm) */
@@ -527,14 +610,14 @@ static void do_sleep(void)
     }
     shield_set(true);
     cpu_fast(false);           /* screen off: let the CPU drop to 80 MHz */
-    if (settings()->always_on) {
+    bool aod = settings()->always_on;
+    if (aod) {
         s_dimmed_aod = true;
         ui_home_refresh();
         lv_obj_invalidate(s_home);
         display_brightness_set(6);
-    } else {
-        display_brightness_set(0);
     }
+    screen_power_down(aod);    /* panel off (unless always-on), chip may light-sleep */
 }
 
 void ui_wake(void)
@@ -663,8 +746,8 @@ static void tick_cb(lv_timer_t *t)
     }
     /* freeze detector: this timer should run every 250 ms; a big gap means something
      * blocked the UI task - log it so it can be found and moved to ui_run_bg() */
-    if (last_tick && now - last_tick > 600000) {
-        ESP_LOGW(TAG, "UI was blocked for %lld ms (page depth %d)", (now - last_tick) / 1000 - 250, s_depth);
+    if (last_tick && now - last_tick > (int64_t)s_tick_ms * 1000 + 350000) {
+        ESP_LOGW(TAG, "UI was blocked for %lld ms (page depth %d)", (now - last_tick) / 1000 - (int64_t)s_tick_ms, s_depth);
     }
     last_tick = now;
 
@@ -674,6 +757,9 @@ static void tick_cb(lv_timer_t *t)
             do_wake();
         }
     } else {
+        if (s_shield && now - s_wake_time > 1000000 && inactive > 500) {
+            shield_set(false);            /* woken by touch and the finger never reached LVGL */
+        }
         uint16_t to = settings()->screen_timeout_s;
         if (settings()->power_save && (to == 0 || to > 10)) {
             to = 10;
@@ -1293,13 +1379,18 @@ void ui_start(void)
     if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "ui", &s_cpu_lock) == ESP_OK) {
         cpu_fast(true);
     }
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "ui_awake", &s_awake_lock) == ESP_OK) {
+        esp_pm_lock_acquire(s_awake_lock);        /* the screen starts on */
+    }
     if (!ui_lock()) {
         return;
     }
     lv_theme_t *th = lv_theme_default_init(NULL, ui_accent(), lv_color_hex(UI_RED), true,
                                            &lv_font_montserrat_16);
     lv_display_set_theme(NULL, th);
+#if LV_USE_PERF_MONITOR
     lv_sysmon_hide_performance(NULL);     /* FPS/CPU overlay: Settings > Developer */
+#endif
 
     s_home = new_screen();
     lv_obj_add_flag(s_home, LV_OBJ_FLAG_CLICKABLE);
@@ -1328,12 +1419,14 @@ void ui_start(void)
     s_tf_inj.orig = inj_read_cb;                  /* remote input goes through the same filter */
     lv_indev_set_read_cb(inj, inj_read_wrap);
 
-    lv_timer_create(tick_cb, 250, NULL);
+    s_tick_timer = lv_timer_create(tick_cb, TICK_MS_AWAKE, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), refr_request_cb, LV_EVENT_REFR_REQUEST, NULL);
     apply_brightness();
     s_wake_time = esp_timer_get_time();
     ui_unlock();
 
     buttons_set_cb(on_button);
+    buttons_set_touch_wake_cb(on_touch_wake);
     imu_set_raise_cb(on_raise);
     settings_on_change(on_settings);
 }

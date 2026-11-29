@@ -1,5 +1,6 @@
 #include "audio.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,6 +9,7 @@
 #include "audio_player.h"
 #include "bsp/esp-bsp.h"
 #include "esp_codec_dev.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -300,14 +302,24 @@ static FILE *open_audio(const char *path)
     return wrapped;
 }
 
+/* why the last player_play() failed, for the message on screen */
+static const char *s_play_err = "";
+const char *player_last_error(void) { return s_play_err; }
+
 bool player_play(const char *path)
 {
+    s_play_err = "";
     if (rec_active()) {
         rec_stop();
     }
     audio_beep_stop();
     unload_later(false);
     if (!player_ensure()) {
+        /* the player task needs ~4.5 KB of contiguous internal RAM each time it is loaded */
+        ESP_LOGE(TAG, "player load failed: internal free %u, largest block %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+        s_play_err = "not enough memory";
         return false;
     }
     if (s_pstate != PLAYER_IDLE) {
@@ -316,10 +328,12 @@ bool player_play(const char *path)
         for (int i = 0; i < 50 && s_pstate != PLAYER_IDLE; i++) {
             vTaskDelay(pdMS_TO_TICKS(20));
         }
+        if (s_pstate != PLAYER_IDLE) ESP_LOGW(TAG, "previous track did not stop in 1 s");
     }
     FILE *f = open_audio(path);
     if (!f) {
-        ESP_LOGW(TAG, "can't open %s", path);
+        ESP_LOGW(TAG, "can't open %s (errno %d)", path, errno);
+        s_play_err = errno == ENOENT ? "file not found" : "SD card read error";
         return false;
     }
     strlcpy(s_current, path, sizeof(s_current));
@@ -327,9 +341,12 @@ bool player_play(const char *path)
     s_play_start_us = esp_timer_get_time();
     s_play_paused_acc_us = 0;
     s_pstate = PLAYER_PLAYING;
-    if (audio_player_play(f) != ESP_OK) {         /* on success the player closes the file */
+    esp_err_t e = audio_player_play(f);
+    if (e != ESP_OK) {                             /* on success the player closes the file */
         fclose(f);                                 /* ...but not when it refused it */
         s_pstate = PLAYER_IDLE;
+        ESP_LOGW(TAG, "player refused %s: %s", path, esp_err_to_name(e));
+        s_play_err = "player busy";
         return false;
     }
     return true;

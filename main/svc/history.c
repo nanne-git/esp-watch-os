@@ -9,8 +9,11 @@
 #include "file_manager.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "ble_svc.h"
 #include "hw.h"
 #include "nvs.h"
+#include "ui.h"
+#include "wifi_svc.h"
 
 static const char *TAG = "history";
 
@@ -109,6 +112,7 @@ static void history_task(void *arg)
 
     uint32_t last_saved = UINT32_MAX, last_steps = imu_steps_today(), hour_start_steps = last_steps;
     int last_hour = lt.tm_hour, minute = 0;
+    uint32_t last_scr = ui_screen_on_seconds();
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(60 * 1000));
         minute++;
@@ -135,15 +139,20 @@ static void history_task(void *arg)
             s_today = today;
             last_saved = UINT32_MAX;
         }
-        if (minute % 10 == 0) {
-            power_status_t p;
-            power_get(&p);
-            if (p.present && p.percent >= 0) {
-                char file[32];
-                strftime(file, sizeof(file), "battery-%Y-%m.csv", &lt);
-                snprintf(line, sizeof(line), "%s,%d,%d,%d,%.1f", t, p.percent, p.voltage_mv, p.charging ? 1 : 0, p.temp_c);
-                csv_append(file, "time,percent,millivolts,charging,temp_c", line);
-            }
+        /* power log: every minute on battery (to measure the drain), every 10 min on USB */
+        power_status_t p;
+        power_get(&p);
+        if (p.present && p.percent >= 0 && (!p.usb || minute % 10 == 0)) {
+            wifi_status_t ws;
+            wifi_svc_status(&ws);
+            uint32_t scr = ui_screen_on_seconds();
+            char file[32];
+            strftime(file, sizeof(file), "power-%Y-%m.csv", &lt);
+            snprintf(line, sizeof(line), "%s,%d,%d,%d,%d,%.1f,%d,%lu,%d,%d", t, p.percent, p.voltage_mv, p.usb ? 1 : 0,
+                     p.charging ? 1 : 0, p.temp_c, ui_is_awake() ? 1 : 0, (unsigned long)(scr - last_scr),
+                     ws.state == WIFI_ST_CONNECTED ? 1 : 0, ble_svc_connected() ? 1 : 0);
+            csv_append(file, "time,percent,millivolts,usb,charging,temp_c,screen_on,screen_on_s,wifi,ble", line);
+            last_scr = scr;
         }
         /* flash wear: save at most every 5 minutes and only when the count changed */
         if (minute % 5 == 0 && steps != last_saved) {
@@ -171,5 +180,5 @@ int history_days(history_day_t *out, int n)
 
 void history_start(void)
 {
-    xTaskCreate(history_task, "history", 3072, NULL, 2, NULL);
+    xTaskCreate(history_task, "history", 4096, NULL, 2, NULL);
 }

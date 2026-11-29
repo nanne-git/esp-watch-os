@@ -17,6 +17,7 @@ void audio_beep_stop(void);
 typedef enum { PLAYER_IDLE, PLAYER_PLAYING, PLAYER_PAUSED } player_state_t;
 typedef void (*player_done_cb_t)(void);
 bool           player_play(const char *abs_path);
+const char    *player_last_error(void);   /* why the last player_play() failed */
 void           player_pause(void);
 void           player_resume(void);
 void           player_stop(void);

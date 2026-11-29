@@ -52,3 +52,9 @@ typedef enum { BTN_BOOT, BTN_PWR } button_id_t;
 typedef enum { BTN_SHORT, BTN_LONG } button_event_t;
 typedef void (*button_cb_t)(button_id_t id, button_event_t ev);
 void buttons_set_cb(button_cb_t cb);
+
+/* touch while the screen is off (see display_touch_sleep_mode): the callback runs in the
+ * button task, not in the interrupt */
+typedef void (*touch_wake_cb_t)(void);
+void buttons_set_touch_wake_cb(touch_wake_cb_t cb);
+void hw_touch_wake_from_isr(void);
